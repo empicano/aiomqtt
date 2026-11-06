@@ -54,6 +54,63 @@ async def test_aenter_reusable_negative_connack() -> None:
     await client.__aexit__(None, None, None)
 
 
+async def test_aenter_reusable_cancelled_before_connack() -> None:
+    """Test reusing the client after cancellation while waiting for CONNACK."""
+    connect_received = asyncio.Event()
+    send_connack = False
+
+    async def handle(
+        reader: asyncio.StreamReader, writer: asyncio.StreamWriter
+    ) -> None:
+        await reader.read(1024)
+        connect_received.set()
+        if send_connack:
+            writer.write(mqtt5.ConnAckPacket().write())
+        # Wait until the client closes the connection
+        await reader.read()
+        writer.close()
+
+    async with await asyncio.start_server(handle, "127.0.0.1", 0) as server:
+        port = server.sockets[0].getsockname()[1]
+        client = aiomqtt.Client(hostname="127.0.0.1", port=port)
+        task = asyncio.create_task(client.__aenter__())
+        async with asyncio.timeout(TIMEOUT):
+            await connect_received.wait()
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            # Second attempt should succeed and not raise reentry error
+            send_connack = True
+            async with client:
+                pass
+
+
+async def test_aenter_reusable_closed_before_connack() -> None:
+    """Test reusing the client after the broker closes the connection early."""
+    send_connack = False
+
+    async def handle(
+        reader: asyncio.StreamReader, writer: asyncio.StreamWriter
+    ) -> None:
+        await reader.read(1024)
+        if send_connack:
+            writer.write(mqtt5.ConnAckPacket().write())
+            # Wait until the client closes the connection
+            await reader.read()
+        writer.close()
+
+    async with await asyncio.start_server(handle, "127.0.0.1", 0) as server:
+        port = server.sockets[0].getsockname()[1]
+        client = aiomqtt.Client(hostname="127.0.0.1", port=port)
+        async with asyncio.timeout(TIMEOUT):
+            with pytest.raises(aiomqtt.ConnectError):
+                await client.__aenter__()
+            # Second attempt should succeed and not raise reentry error
+            send_connack = True
+            async with client:
+                pass
+
+
 @pytest.mark.network
 async def test_aenter_not_reentrant() -> None:
     """Test that the client context manager is not reentrant."""

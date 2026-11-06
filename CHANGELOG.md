@@ -15,6 +15,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 - Refactor `unsubscribe` to accept one or more patterns sent as single UNSUBSCRIBE packet
 - Narrow the type of `message.packet_id` based on `message.qos`
 - Fix lost messages after a consumer of `messages()` is cancelled (@omrzk and @RajivRanganath in #408)
+- Fix client reuse after connecting fails or is cancelled (@omrzk in #407)
 
 ## [3.0.0-alpha.1] - 2026-04-03
 
