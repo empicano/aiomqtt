@@ -437,8 +437,14 @@ class Client:
                 continue
             fut: asyncio.Future[PublishPacket | PubRelPacket] = asyncio.Future()
             self._getters.append(fut)
-            # Wait until we either have a message or disconnect
-            yield await self._disconnected_or(fut)
+            try:
+                packet = await self._disconnected_or(fut)
+            except BaseException:
+                # Dispatch or disconnect may already have removed this waiter.
+                with contextlib.suppress(ValueError):
+                    self._getters.remove(fut)
+                raise
+            yield packet
 
     def _packet_id_generator(self) -> typing.Iterator[int]:
         packet_id = 1

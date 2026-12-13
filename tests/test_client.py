@@ -227,6 +227,53 @@ async def test_message_iterator_concurrency() -> None:
     assert {m1.payload, m2.payload} == {b"foo", b"bar"}
 
 
+async def test_cancelled_message_wait_does_not_take_the_next_publish() -> None:
+    """Deliver a publish to the live waiter after an earlier waiter is cancelled."""
+    client = aiomqtt.Client(hostname="localhost")
+    client._disconnected = asyncio.get_running_loop().create_future()
+
+    async def consume(
+        ready: asyncio.Event,
+    ) -> aiomqtt.PublishPacket | aiomqtt.PubRelPacket:
+        ready.set()
+        return await anext(client.messages())
+
+    old_ready = asyncio.Event()
+    old_waiter = asyncio.create_task(consume(old_ready))
+    await old_ready.wait()
+    old_waiter.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await old_waiter
+
+    ready = asyncio.Event()
+    waiter = asyncio.create_task(consume(ready))
+    await ready.wait()
+    message = mqtt5.PublishPacket(
+        topic="test", payload=b"next", qos=mqtt5.QoS.AT_MOST_ONCE
+    )
+
+    class StopReceiveError(RuntimeError):
+        """Terminate the mocked receiver after one packet."""
+
+    with (
+        unittest.mock.patch.object(
+            client, "_receive", side_effect=[message, StopReceiveError]
+        ),
+        pytest.raises(StopReceiveError),
+    ):
+        await client._receive_loop()
+
+    assert await asyncio.wait_for(waiter, timeout=1) is message
+
+
+async def test_disconnected_message_wait_does_not_leave_a_getter() -> None:
+    """Reject a read on an unopened client without registering a stale waiter."""
+    client = aiomqtt.Client(hostname="localhost")
+    with pytest.raises(aiomqtt.ConnectError):
+        await anext(client.messages())
+    assert not client._getters
+
+
 @pytest.mark.network
 async def test_message_iterator_disconnected() -> None:
     """Test that message iterator call fails when the client is not connected."""
