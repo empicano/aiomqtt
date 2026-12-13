@@ -13,6 +13,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 - Name asyncio background tasks (@empicano in #400)
 - Refactor `subscribe` to accept one or more `TopicFilter` objects sent as single SUBSCRIBE packet
 - Refactor `unsubscribe` to accept one or more patterns sent as single UNSUBSCRIBE packet
+- Remove failed or cancelled message waiters from the incoming dispatch queue (@RajivRanganath)
 
 ## [3.0.0-alpha.1] - 2026-04-03
 
