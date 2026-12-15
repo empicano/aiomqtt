@@ -236,18 +236,23 @@ class Client:
         exc: BaseException | None,
         tb: types.TracebackType | None,
     ) -> None:
-        if hasattr(self, "_tasks"):
-            self._tasks.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await self._tasks
         reason_code = DisconnectReasonCode.NORMAL_DISCONNECTION
         # Disconnect with LWT if we exit the context manager with an exception
         if exc is not None and self._will is not None:
             reason_code = DisconnectReasonCode.DISCONNECT_WITH_WILL_MESSAGE
-        await self._disconnect_and_close(reason_code=reason_code)
-        # Release the reusability lock
-        if self._context_lock.locked():
-            self._context_lock.release()
+        try:
+            if hasattr(self, "_tasks"):
+                tasks = self._tasks
+                del self._tasks
+                tasks.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await tasks
+        finally:
+            try:
+                await self._disconnect_and_close(reason_code=reason_code)
+            finally:
+                if self._context_lock.locked():
+                    self._context_lock.release()
 
     async def connected(self) -> ConnAckPacket:
         """Return CONNACK when the client (re-)connects."""
