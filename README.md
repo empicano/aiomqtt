@@ -1,5 +1,5 @@
 > [!NOTE]
-> aiomqtt v3 is released! It switches the underlying protocol library from paho-mqtt to the sans-io [mqtt5](https://github.com/empicano/mqtt5) library. This means aiomqtt is now pure asyncio (no more threads). Try it with `pip install aiomqtt==3.0.0-alpha.1`.
+> aiomqtt v3 is available as an alpha! It switches the underlying protocol library from paho-mqtt to the sans-io [mqtt5](https://github.com/empicano/mqtt5) library. This means aiomqtt is now pure asyncio (no more threads). Try it with `pip install aiomqtt==3.0.0-alpha.1`. The v3 supports only MQTTv5.
 
 # aiomqtt
 
@@ -20,6 +20,7 @@ async with aiomqtt.Client(hostname="test.mosquitto.org") as client:
 async with aiomqtt.Client(hostname="test.mosquitto.org") as client:
     await client.subscribe(
         aiomqtt.TopicFilter("ducks/#", max_qos=aiomqtt.QoS.AT_MOST_ONCE),
+        aiomqtt.TopicFilter("+/xyz", max_qos=aiomqtt.QoS.AT_MOST_ONCE),
     )
     async for message in client.messages():
         print(message.payload)
@@ -28,11 +29,12 @@ async with aiomqtt.Client(hostname="test.mosquitto.org") as client:
 ## Key features
 
 - No callbacks! 👍
-- Complete MQTTv5 support (backpressure, user properties, ...)
-- Automatic reconnection
-- Fine-grained control over acknowledgments
 - Pure asyncio
+- Complete MQTTv5 support (backpressure, user properties, ...)
+- Built-in reconnection
+- Fine-grained control over acknowledgments
 - Fully type-hinted
+- Fast protocol handling in Rust (via [mqtt5](https://github.com/empicano/mqtt5))
 
 ## Installation
 

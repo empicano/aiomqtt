@@ -100,6 +100,8 @@ aiomqtt no longer acknowledges QoS=1 and QoS=2 messages automatically. You must 
 ```python
 # v3 -- QoS=1
 async for message in client.messages():
+    if isinstance(message, aiomqtt.PubRelPacket):
+        continue
     print(message.payload)
     if message.qos == aiomqtt.QoS.AT_LEAST_ONCE:
         await client.puback(message.packet_id)

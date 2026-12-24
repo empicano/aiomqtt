@@ -166,7 +166,8 @@ import aiomqtt
 async def main() -> None:
     async with aiomqtt.Client(hostname="test.mosquitto.org") as client:
         await client.subscribe(
-            aiomqtt.TopicFilter("ducks/#", max_qos=aiomqtt.QoS.AT_MOST_ONCE)
+            aiomqtt.TopicFilter("ducks/#", max_qos=aiomqtt.QoS.AT_MOST_ONCE),
+            aiomqtt.TopicFilter("+/xyz", max_qos=aiomqtt.QoS.AT_MOST_ONCE),
         )
         async for message in client.messages():
             print(message.payload)
@@ -202,6 +203,7 @@ async def main() -> None:
     async with aiomqtt.Client(hostname="test.mosquitto.org") as client:
         await client.subscribe(
             aiomqtt.TopicFilter("ducks/#", max_qos=aiomqtt.QoS.AT_LEAST_ONCE)
+            aiomqtt.TopicFilter("+/xyz", max_qos=aiomqtt.QoS.AT_MOST_ONCE),
         )
         async for message in client.messages():
             print(message.payload)
@@ -226,21 +228,22 @@ import aiomqtt
 
 async def main() -> None:
     async with aiomqtt.Client(hostname="test.mosquitto.org") as client:
-        await client.subscribe(aiomqtt.TopicFilter("ducks/#"))
+        await client.subscribe(
+            aiomqtt.TopicFilter("ducks/#"), aiomqtt.TopicFilter("+/xyz")
+        )
         async for message in client.messages():
-            match message:
-                case aiomqtt.PublishPacket(qos=aiomqtt.QoS.EXACTLY_ONCE):
-                    # TODO: Persist the message here (e.g. write to database)
-                    await client.pubrec(message.packet_id)
-                case aiomqtt.PubRelPacket():
-                    # TODO: Retrieve the PUBLISH packet based on the packet ID
-                    # TODO: Process the message
-                    await client.pubcomp(message.packet_id)
-                case aiomqtt.PublishPacket(qos=aiomqtt.QoS.AT_LEAST_ONCE):
-                    print(message.payload)
-                    await client.puback(message.packet_id)
-                case _:
-                    print(message.payload)
+            if isinstance(message, aiomqtt.PubRelPacket):
+                # TODO: Retrieve the PUBLISH packet based on the packet ID
+                # TODO: Process the message
+                await client.pubcomp(message.packet_id)
+            elif message.qos == aiomqtt.QoS.EXACTLY_ONCE:
+                # TODO: Persist the message here (e.g. write to database)
+                await client.pubrec(message.packet_id)
+            elif message.qos == aiomqtt.QoS.AT_LEAST_ONCE:
+                print(message.payload)
+                await client.puback(message.packet_id)
+            else:
+                print(message.payload)
 
 
 asyncio.run(main())

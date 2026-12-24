@@ -47,6 +47,28 @@ from aiomqtt._exceptions import ConnectError, NegativeAckError, ProtocolError
 
 T = typing.TypeVar("T")
 
+if typing.TYPE_CHECKING:
+    # These allow type checkers to narrow the packet ID based on the QoS. All PUBLISH
+    # packets are typed as mqtt5.PublishPacket at runtime.
+    class PublishPacketAtMostOnce(PublishPacket):
+        qos: typing.Literal[QoS.AT_MOST_ONCE]
+        packet_id: None
+
+    class PublishPacketAtLeastOnce(PublishPacket):
+        qos: typing.Literal[QoS.AT_LEAST_ONCE]
+        packet_id: int
+
+    class PublishPacketExactlyOnce(PublishPacket):
+        qos: typing.Literal[QoS.EXACTLY_ONCE]
+        packet_id: int
+
+    Message: typing.TypeAlias = (
+        PublishPacketAtMostOnce
+        | PublishPacketAtLeastOnce
+        | PublishPacketExactlyOnce
+        | PubRelPacket
+    )
+
 
 class _SlidingWindowBuffer:
     """Fixed-size buffer that compacts by sliding the active data to the beginning.
@@ -431,16 +453,16 @@ class Client:
                     name=f"aiomqtt[{self.identifier}].reconnect_loop",
                 )
 
-    async def messages(self) -> typing.AsyncIterator[PublishPacket | PubRelPacket]:
+    async def messages(self) -> typing.AsyncIterator["Message"]:
         """Iterate over incoming PUBLISH and PUBREL packets."""
         while True:
             if len(self._queue) > 0:
-                yield self._queue.popleft()
+                yield typing.cast("Message", self._queue.popleft())
                 continue
             fut: asyncio.Future[PublishPacket | PubRelPacket] = asyncio.Future()
             self._getters.append(fut)
             # Wait until we either have a message or disconnect
-            yield await self._disconnected_or(fut)
+            yield typing.cast("Message", await self._disconnected_or(fut))
 
     def _packet_id_generator(self) -> typing.Iterator[int]:
         packet_id = 1
@@ -481,7 +503,7 @@ class Client:
                     user_properties=self._user_properties,
                 )
             )
-            # Wait for the acknowledgement
+            # Wait for CONNACK
             packet = await self._receive()
             if not isinstance(packet, ConnAckPacket):
                 await self._disconnect(reason_code=DisconnectReasonCode.PROTOCOL_ERROR)
