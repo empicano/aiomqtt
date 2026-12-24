@@ -404,7 +404,9 @@ class Client:
             while True:
                 delay = random.uniform(0, 1.5 ** min(10, attempt))  # noqa: S311
                 attempt += 1
-                self._logger.info("Reconnecting in %.2f seconds", delay)
+                self._logger.info(
+                    "Reconnecting in %.2f seconds (attempt %d)", delay, attempt
+                )
                 await asyncio.sleep(delay)
                 try:
                     await self._connect()
