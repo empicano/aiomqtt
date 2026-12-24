@@ -37,7 +37,7 @@ dev = [
     "pytest-asyncio>=0.23.8",
     "pytest-cov>=7.0.0",
     "mypy>=1.10.0,<2.0.0",
-    "ruff>=0.13.1",
+    "ruff>=0.17.8",
 ]
 
 [tool.ruff]
@@ -60,12 +60,16 @@ ignore = [
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**.py" = [
+    "CPY001",  # missing-copyright-notice
     "INP001",  # implicit-namespace-package
     "PLR2004", # magic-value-comparison
     "S101",    # assert
     "S106",    # hardcoded-password-func-arg
     "SLF001",  # private-member-access
 ]
+
+[tool.ruff.lint.flake8-copyright]
+notice-rgx = "SPDX-License-Identifier: BSD-3-Clause"
 
 [tool.ruff.lint.pydocstyle]
 convention = "google"
