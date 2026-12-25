@@ -461,13 +461,29 @@ class Client:
                 continue
             fut: asyncio.Future[PublishPacket | PubRelPacket] = asyncio.Future()
             self._getters.append(fut)
-            # Wait until we either have a message or disconnect
             try:
+                # Wait until we either have a message or disconnect
                 packet = await self._disconnected_or(fut)
-            finally:
+            except BaseException:
                 if not fut.done():
+                    # The consumer may have been removed by disconnection already
                     with contextlib.suppress(ValueError):
                         self._getters.remove(fut)
+                # Pass on the message if it's already available
+                else:
+                    packet = fut.result()
+                    if len(self._getters) > 0:
+                        self._getters.popleft().set_result(packet)
+                    elif (
+                        isinstance(packet, PublishPacket)
+                        and packet.qos == QoS.AT_MOST_ONCE
+                    ):
+                        # Drop when no consumer is immediately available
+                        self._logger.debug("Dropping QoS=0 PUBLISH")
+                    else:
+                        self._queue.appendleft(packet)
+                raise
+            # Yield outside of the try block to not requeue dispatched messages
             yield typing.cast("Message", packet)
 
     def _packet_id_generator(self) -> typing.Iterator[int]:

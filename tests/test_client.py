@@ -12,6 +12,7 @@ import pytest
 
 import aiomqtt
 
+TIMEOUT = 2
 # This is the same as marking all tests in this file with @pytest.mark.asyncio
 pytestmark = pytest.mark.asyncio
 
@@ -197,7 +198,7 @@ async def test_background_reconnection(data: bytes) -> None:
 
 
 @pytest.mark.network
-async def test_message_iterator_concurrency() -> None:
+async def test_messages_concurrency() -> None:
     """Test that message iterator can be used concurrently by multiple tasks."""
     topic = conftest.unique_topic()
     r1, r2 = asyncio.Event(), asyncio.Event()
@@ -228,7 +229,7 @@ async def test_message_iterator_concurrency() -> None:
 
 
 @pytest.mark.network
-async def test_message_iterator_disconnected() -> None:
+async def test_messages_disconnected() -> None:
     """Test that message iterator call fails when the client is not connected."""
     client = aiomqtt.Client(hostname=conftest.HOSTNAME)
     with pytest.raises(aiomqtt.ConnectError):
@@ -239,6 +240,143 @@ async def test_message_iterator_disconnected() -> None:
             await anext(client.messages())
     with pytest.raises(aiomqtt.ConnectError):
         await anext(client.messages())
+
+
+@pytest.mark.network
+async def test_messages_consumer_before_connection() -> None:
+    """A consumer that fails before connecting must not consume a later message."""
+    topic = conftest.unique_topic()
+    client = aiomqtt.Client(hostname=conftest.HOSTNAME)
+    packet_id = next(client.packet_ids)
+    with pytest.raises(aiomqtt.ConnectError):
+        await anext(client.messages())
+    async with client:
+        await client.subscribe(aiomqtt.TopicFilter(topic))
+        await client.publish(
+            topic, b"foo", qos=aiomqtt.QoS.AT_LEAST_ONCE, packet_id=packet_id
+        )
+        async with asyncio.timeout(TIMEOUT):
+            message = await anext(client.messages())
+        assert isinstance(message, aiomqtt.PublishPacket)
+        assert message.payload == b"foo"
+
+
+@pytest.mark.network
+async def test_messages_consumer_cancelled_before_dispatch() -> None:
+    """A cancelled consumer must not consume a later message."""
+    topic = conftest.unique_topic()
+    ready = asyncio.Event()
+    async with aiomqtt.Client(hostname=conftest.HOSTNAME) as client:
+        await client.subscribe(aiomqtt.TopicFilter(topic))
+
+        async def consume() -> aiomqtt.PublishPacket | aiomqtt.PubRelPacket:
+            ready.set()
+            return await anext(client.messages())
+
+        # Create a consumer task, then cancel it before it picks up a message
+        c1 = asyncio.create_task(consume())
+        await ready.wait()
+        c1.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await c1
+
+        # Check that a second consumer task correctly picks up the next message
+        ready.clear()
+        c2 = asyncio.create_task(consume())
+        await ready.wait()
+        await client.publish(topic, b"foo")
+        async with asyncio.timeout(TIMEOUT):
+            message = await c2
+        assert isinstance(message, aiomqtt.PublishPacket)
+        assert message.payload == b"foo"
+
+
+@pytest.mark.parametrize("qos", [aiomqtt.QoS.AT_MOST_ONCE, aiomqtt.QoS.AT_LEAST_ONCE])
+@pytest.mark.network
+async def test_messages_consumer_cancelled_after_dispatch_waiting_consumer(
+    qos: aiomqtt.QoS,
+) -> None:
+    """A message dispatched to a consumer that is then cancelled is not lost.
+
+    Tests the case where a second consumer is immediately available.
+    """
+    topic = conftest.unique_topic()
+    client = aiomqtt.Client(hostname=conftest.HOSTNAME)
+    packet_id = next(client.packet_ids)
+    async with client:
+        await client.subscribe(aiomqtt.TopicFilter(topic))
+
+        async def consume() -> aiomqtt.PublishPacket | aiomqtt.PubRelPacket:
+            return await anext(client.messages())
+
+        c1 = asyncio.create_task(consume())
+        await asyncio.sleep(0)
+        # Cancel after the message arrives but before the consumer resumes
+        client._getters[0].add_done_callback(lambda _: c1.cancel())
+        c2 = asyncio.create_task(consume())
+        await asyncio.sleep(0)
+        await client.publish(topic, b"foo", qos=qos, packet_id=packet_id)
+        async with asyncio.timeout(TIMEOUT):
+            with pytest.raises(asyncio.CancelledError):
+                await c1
+            message = await c2
+        assert isinstance(message, aiomqtt.PublishPacket)
+        assert message.payload == b"foo"
+
+
+@pytest.mark.network
+async def test_messages_consumer_cancelled_after_dispatch_no_consumer_qos0() -> None:
+    """A message (QoS=0) dispatched to a consumer that is then cancelled is discarded.
+
+    Tests the case where a second consumer is not immediately available.
+    """
+    topic = conftest.unique_topic()
+    async with aiomqtt.Client(hostname=conftest.HOSTNAME) as client:
+        await client.subscribe(aiomqtt.TopicFilter(topic))
+
+        async def consume() -> aiomqtt.PublishPacket | aiomqtt.PubRelPacket:
+            return await anext(client.messages())
+
+        consumer = asyncio.create_task(consume())
+        await asyncio.sleep(0)
+        # Cancel after the message arrives but before the consumer resumes
+        client._getters[0].add_done_callback(lambda _: consumer.cancel())
+        await client.publish(topic, b"foo")
+        async with asyncio.timeout(TIMEOUT):
+            with pytest.raises(asyncio.CancelledError):
+                await consumer
+        assert len(client._queue) == 0
+
+
+@pytest.mark.network
+async def test_messages_consumer_cancelled_after_dispatch_no_consumer_qos1() -> None:
+    """A message (QoS=1) dispatched to a consumer that is then cancelled is not lost.
+
+    Tests the case where a second consumer is not immediately available.
+    """
+    topic = conftest.unique_topic()
+    client = aiomqtt.Client(hostname=conftest.HOSTNAME)
+    packet_id = next(client.packet_ids)
+    async with client:
+        await client.subscribe(aiomqtt.TopicFilter(topic))
+
+        async def consume() -> aiomqtt.PublishPacket | aiomqtt.PubRelPacket:
+            return await anext(client.messages())
+
+        c1 = asyncio.create_task(consume())
+        await asyncio.sleep(0)
+        # Cancel after the message arrives but before the consumer resumes
+        client._getters[0].add_done_callback(lambda _: c1.cancel())
+        await client.publish(
+            topic, b"foo", qos=aiomqtt.QoS.AT_LEAST_ONCE, packet_id=packet_id
+        )
+        async with asyncio.timeout(TIMEOUT):
+            with pytest.raises(asyncio.CancelledError):
+                await c1
+            c2 = asyncio.create_task(consume())
+            message = await c2
+        assert isinstance(message, aiomqtt.PublishPacket)
+        assert message.payload == b"foo"
 
 
 @pytest.mark.network
@@ -985,49 +1123,3 @@ async def test_broker_disconnect() -> None:
         ):
             await client.disconnected()
         assert not any(isinstance(p, mqtt5.DisconnectPacket) for p in packets_sent)
-
-
-@pytest.mark.parametrize("qos", [aiomqtt.QoS.AT_MOST_ONCE, aiomqtt.QoS.AT_LEAST_ONCE])
-@pytest.mark.parametrize("use_timeout", [False, True], ids=["cancel", "timeout"])
-@pytest.mark.network
-async def test_messages_after_cancelled_consumer(
-    qos: aiomqtt.QoS, *, use_timeout: bool
-) -> None:
-    """A cancelled consumer must not consume a later message."""
-    topic = conftest.unique_topic()
-    async with aiomqtt.Client(hostname=conftest.HOSTNAME) as client:
-        await client.subscribe(aiomqtt.TopicFilter(topic, max_qos=qos))
-        waiting = asyncio.Event()
-
-        async def consume() -> aiomqtt.PublishPacket | aiomqtt.PubRelPacket:
-            waiting.set()
-            return await anext(client.messages())
-
-        abandoned = asyncio.create_task(consume())
-        await waiting.wait()
-        if use_timeout:
-            with pytest.raises(TimeoutError):
-                await asyncio.wait_for(abandoned, timeout=0)
-        else:
-            abandoned.cancel()
-            with pytest.raises(asyncio.CancelledError):
-                await abandoned
-
-        waiting.clear()
-        active = asyncio.create_task(consume())
-        await waiting.wait()
-        try:
-            await client.publish(topic, b"active consumer", qos=qos, packet_id=1)
-            async with asyncio.timeout(2):
-                packet = await active
-            assert isinstance(packet, aiomqtt.PublishPacket)
-            assert packet.payload == b"active consumer"
-            assert packet.qos == qos
-            if qos == aiomqtt.QoS.AT_LEAST_ONCE:
-                assert packet.packet_id is not None
-                await client.puback(packet.packet_id)
-        finally:
-            if not active.done():
-                active.cancel()
-                with pytest.raises(asyncio.CancelledError):
-                    await active
