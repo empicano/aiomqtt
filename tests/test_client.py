@@ -1,6 +1,8 @@
 """Tests for the client."""
 
 import asyncio
+import collections.abc
+import contextlib
 import socket
 import ssl
 import sys
@@ -1123,3 +1125,316 @@ async def test_broker_disconnect() -> None:
         ):
             await client.disconnected()
         assert not any(isinstance(p, mqtt5.DisconnectPacket) for p in packets_sent)
+
+
+@contextlib.asynccontextmanager
+async def _local_broker(
+    on_connect: collections.abc.Callable[
+        [int, asyncio.StreamReader, asyncio.StreamWriter],
+        collections.abc.Awaitable[None],
+    ],
+) -> collections.abc.AsyncIterator[int]:
+    """Start a local loopback TCP server that always tears down client handlers."""
+    connections = 0
+    writers: list[asyncio.StreamWriter] = []
+    handler_tasks: set[asyncio.Task[None]] = set()
+
+    async def handle(
+        reader: asyncio.StreamReader, writer: asyncio.StreamWriter
+    ) -> None:
+        nonlocal connections
+        connections += 1
+        conn_num = connections
+        writers.append(writer)
+        task = asyncio.current_task()
+        if task is not None:
+            handler_tasks.add(task)
+        try:
+            await on_connect(conn_num, reader, writer)
+        except (OSError, asyncio.CancelledError):
+            pass
+        finally:
+            writer.close()
+            if task is not None:
+                handler_tasks.discard(task)
+
+    server = await asyncio.start_server(handle, "127.0.0.1", 0)
+    port: int = server.sockets[0].getsockname()[1]
+    try:
+        yield port
+    finally:
+        server.close()
+        for writer in writers:
+            writer.close()
+        for task in list(handler_tasks):
+            task.cancel()
+        if handler_tasks:
+            await asyncio.gather(*handler_tasks, return_exceptions=True)
+        await server.wait_closed()
+
+
+async def _default_broker_conn(
+    _conn_num: int, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
+) -> None:
+    await reader.read(4096)  # CONNECT
+    writer.write(mqtt5.ConnAckPacket().write())
+    await writer.drain()
+    await reader.read(4096)
+
+
+@pytest.mark.parametrize(
+    "exc",
+    [
+        TimeoutError(110, "Connection timed out"),
+        ConnectionResetError("Connection reset by peer"),
+        ssl.SSLError("SSL read failed"),
+    ],
+    ids=["timeout", "reset", "ssl_error"],
+)
+async def test_receive_oserror_reconnects(exc: OSError) -> None:
+    """Socket read OSError triggers clean disconnect and automatic reconnection."""
+    connections = 0
+
+    async def on_connect(
+        conn_num: int, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
+    ) -> None:
+        nonlocal connections
+        connections = conn_num
+        await reader.read(4096)  # CONNECT
+        writer.write(mqtt5.ConnAckPacket().write())
+        await writer.drain()
+        if conn_num == 2:
+            writer.write(
+                mqtt5.PublishPacket(
+                    topic="test/reconnected",
+                    payload=b"hello",
+                    qos=mqtt5.QoS.AT_LEAST_ONCE,
+                    packet_id=1,
+                ).write()
+            )
+            await writer.drain()
+        await reader.read(4096)
+
+    async with _local_broker(on_connect) as port:
+        client = aiomqtt.Client(hostname="127.0.0.1", port=port, reconnect=True)
+        with unittest.mock.patch("aiomqtt._client.random.uniform", return_value=0.0):
+            async with client:
+                first_disconnected = client._disconnected
+                disconnected_wait = asyncio.create_task(client.disconnected())
+                await asyncio.sleep(0)
+                client._reader.set_exception(exc)
+                async with asyncio.timeout(TIMEOUT):
+                    await disconnected_wait
+                    assert first_disconnected.done()
+                    assert not first_disconnected.cancelled()
+                    assert not client._tasks.done()
+                    # Reconnect should succeed and deliver a message on the new socket.
+                    await client.connected()
+                    message = await anext(client.messages())
+                assert connections == 2
+                assert isinstance(message, aiomqtt.PublishPacket)
+                assert message.payload == b"hello"
+                assert len(client._getters) == 0
+
+
+@pytest.mark.parametrize(
+    "exc",
+    [
+        TimeoutError(110, "Connection timed out"),
+        None,
+    ],
+    ids=["timeout", "eof"],
+)
+async def test_receive_disconnect_without_reconnect(exc: OSError | None) -> None:
+    """Socket read OSError or EOF with reconnect=False leaves coherent state."""
+    async with _local_broker(_default_broker_conn) as port:
+        client = aiomqtt.Client(hostname="127.0.0.1", port=port, reconnect=False)
+        async with client:
+            first_disconnected = client._disconnected
+            disconnected_wait = asyncio.create_task(client.disconnected())
+            await asyncio.sleep(0)
+            if exc is None:
+                client._reader.feed_eof()
+            else:
+                client._reader.set_exception(exc)
+            async with asyncio.timeout(TIMEOUT):
+                await disconnected_wait
+            assert first_disconnected.done()
+            assert not first_disconnected.cancelled()
+            assert not client._connected.done()
+            assert not client._tasks.done()
+            with pytest.raises(aiomqtt.ConnectError):
+                await anext(client.messages())
+            assert len(client._getters) == 0
+
+
+async def test_receive_cancellation_propagates() -> None:
+    """Cancelling _receive() mid-read propagates CancelledError without closing."""
+    async with _local_broker(_default_broker_conn) as port:
+        client = aiomqtt.Client(hostname="127.0.0.1", port=port, reconnect=False)
+        async with client:
+            read_started = asyncio.Event()
+            original_read = client._reader.read
+
+            async def blocking_read(n: int = -1) -> bytes:
+                read_started.set()
+                return await original_read(n)
+
+            # Cancel the background receive loop first so our call owns _reader.read.
+            client._tasks.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await client._tasks
+
+            with unittest.mock.patch.object(
+                client._reader, "read", side_effect=blocking_read
+            ):
+                receive_task = asyncio.create_task(client._receive())
+                await read_started.wait()
+                receive_task.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await receive_task
+            assert not client._disconnected.done()
+
+
+@pytest.mark.parametrize(
+    "exc",
+    [
+        BrokenPipeError("Broken pipe"),
+        TimeoutError(110, "Connection timed out"),
+        ssl.SSLError("SSL write failed"),
+    ],
+    ids=["broken_pipe", "timeout", "ssl_error"],
+)
+async def test_send_oserror_raises_connect_error(exc: OSError) -> None:
+    """Transport OSError from writer.drain() is translated into ConnectError."""
+    async with _local_broker(_default_broker_conn) as port:
+        client = aiomqtt.Client(hostname="127.0.0.1", port=port)
+        async with client:
+            with (
+                unittest.mock.patch.object(client._writer, "drain", side_effect=exc),
+                pytest.raises(aiomqtt.ConnectError) as exc_info,
+            ):
+                await client.publish("test/topic", b"payload")
+            assert exc_info.value.__cause__ is exc
+
+
+async def test_pingreq_send_oserror_closes_and_reconnects() -> None:
+    """OSError while sending PINGREQ closes the broken socket and reconnects."""
+    connections = 0
+    ping_failed = asyncio.Event()
+
+    async def on_connect(
+        conn_num: int, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
+    ) -> None:
+        nonlocal connections
+        connections = conn_num
+        await _default_broker_conn(conn_num, reader, writer)
+
+    async with _local_broker(on_connect) as port:
+        client = aiomqtt.Client(
+            hostname="127.0.0.1", port=port, keep_alive=1, reconnect=True
+        )
+        with unittest.mock.patch("aiomqtt._client.random.uniform", return_value=0.0):
+            async with client:
+                original_drain = client._writer.drain
+
+                async def fail_first_drain() -> None:
+                    if not ping_failed.is_set():
+                        ping_failed.set()
+                        msg = "Broken pipe"
+                        raise BrokenPipeError(msg)
+                    await original_drain()
+
+                first_disconnected = client._disconnected
+                disconnected_wait = asyncio.create_task(client.disconnected())
+                await asyncio.sleep(0)
+                with unittest.mock.patch.object(
+                    client._writer, "drain", side_effect=fail_first_drain
+                ):
+                    async with asyncio.timeout(TIMEOUT + 1):
+                        await disconnected_wait
+                        assert first_disconnected.done()
+                        assert not first_disconnected.cancelled()
+                        assert not client._tasks.done()
+                        await client.connected()
+                assert connections == 2
+
+
+@pytest.mark.parametrize(
+    "close_method", ["_close", "_disconnect_and_close"], ids=["close", "disconnect"]
+)
+async def test_close_completes_state_reset_on_wait_closed_oserror(
+    close_method: str,
+) -> None:
+    """State reset finishes even when writer.wait_closed() or DISCONNECT fails."""
+    async with _local_broker(_default_broker_conn) as port:
+        client = aiomqtt.Client(hostname="127.0.0.1", port=port)
+        async with client:
+            client._buffer_in.write(b"stale")
+            stale_getter: asyncio.Future[mqtt5.PublishPacket | mqtt5.PubRelPacket] = (
+                asyncio.Future()
+            )
+            client._getters.append(stale_getter)
+            with (
+                unittest.mock.patch.object(
+                    client._writer,
+                    "drain",
+                    side_effect=BrokenPipeError("Broken pipe"),
+                ),
+                unittest.mock.patch.object(
+                    client._writer,
+                    "wait_closed",
+                    side_effect=TimeoutError(110, "Connection timed out"),
+                ),
+            ):
+                await getattr(client, close_method)()
+            assert client._disconnected.done()
+            assert not client._disconnected.cancelled()
+            assert not client._connected.done()
+            assert len(client._getters) == 0
+            assert client._buffer_in.left == client._buffer_in.right
+
+
+async def test_handshake_connect_error_releases_lock_and_retries_reconnect() -> None:
+    """ConnectError during handshake releases __aenter__ lock and retries reconnect."""
+    connections = 0
+
+    async def on_connect(
+        conn_num: int, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
+    ) -> None:
+        nonlocal connections
+        connections = conn_num
+        await reader.read(4096)  # CONNECT
+        if conn_num in (1, 3):
+            # Drop before CONNACK (EOF -> ConnectError during _connect).
+            writer.close()
+            with contextlib.suppress(OSError):
+                await writer.wait_closed()
+            return
+        writer.write(mqtt5.ConnAckPacket().write())
+        await writer.drain()
+        await reader.read(4096)
+
+    async with _local_broker(on_connect) as port:
+        client = aiomqtt.Client(hostname="127.0.0.1", port=port, reconnect=True)
+        # Attempt 1 fails with ConnectError before CONNACK; context lock must be freed.
+        with pytest.raises(aiomqtt.ConnectError):
+            async with client:
+                pass
+        assert not client._context_lock.locked()
+
+        # Attempt 2 connects; after read timeout, attempt 3 fails before CONNACK,
+        # and attempt 4 succeeds via _reconnect_loop retrying ConnectError.
+        with unittest.mock.patch("aiomqtt._client.random.uniform", return_value=0.0):
+            async with client:
+                first_disconnected = client._disconnected
+                disconnected_wait = asyncio.create_task(client.disconnected())
+                await asyncio.sleep(0)
+                client._reader.set_exception(TimeoutError(110, "Connection timed out"))
+                async with asyncio.timeout(TIMEOUT):
+                    await disconnected_wait
+                    assert first_disconnected.done()
+                    assert not first_disconnected.cancelled()
+                    await client.connected()
+                assert not client._tasks.done()
+                assert connections == 4

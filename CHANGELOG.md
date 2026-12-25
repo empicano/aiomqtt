@@ -15,6 +15,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 - Refactor `unsubscribe` to accept one or more patterns sent as single UNSUBSCRIBE packet
 - Narrow the type of `message.packet_id` based on `message.qos`
 - Fix lost messages after a consumer of `messages()` is cancelled (@omrzk and @RajivRanganath in #408)
+- Handle socket `OSError` (including `TimeoutError`) in receive, send, and close paths as disconnections so background tasks and reconnection recover cleanly (@seagrady22)
 
 ## [3.0.0-alpha.1] - 2026-04-03
 

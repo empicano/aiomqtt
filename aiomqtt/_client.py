@@ -243,7 +243,7 @@ class Client:
         await self._context_lock.acquire()
         try:
             await self._connect()
-        except (ProtocolError, NegativeAckError, OSError):
+        except (ConnectError, ProtocolError, NegativeAckError, OSError):
             self._context_lock.release()
             raise
         # Start background tasks
@@ -293,10 +293,11 @@ class Client:
     async def _send(self, packet: Packet) -> None:
         if not hasattr(self, "_writer"):
             raise ConnectError(self._endpoint)
-        self._writer.write(packet.write())
+        data = packet.write()
         try:
+            self._writer.write(data)
             await self._writer.drain()
-        except ConnectionResetError as exc:
+        except OSError as exc:
             raise ConnectError(self._endpoint) from exc
         self._most_recent_packet_sent_time = time.monotonic()
 
@@ -317,7 +318,11 @@ class Client:
             else:
                 self._buffer_in.left += nbytes
                 return packet
-            data = await self._reader.read(2**14)
+            try:
+                data = await self._reader.read(2**14)
+            except OSError as exc:
+                await self._close()
+                raise ConnectError(self._endpoint) from exc
             if not data:  # Reached EOF
                 await self._close()
                 raise ConnectError(self._endpoint)
@@ -411,6 +416,7 @@ class Client:
                 async with asyncio.timeout(self._keep_alive / 2):
                     await self._pingreq()
             except ConnectError:
+                await self._close()
                 await self._connected
             except TimeoutError:
                 self._logger.warning("PINGREQ timed out")
@@ -434,7 +440,7 @@ class Client:
                     await self._connect()
                     self._logger.info("Reconnected to %s", self._endpoint)
                     break
-                except (OSError, ProtocolError, NegativeAckError) as exc:
+                except (OSError, ConnectError, ProtocolError, NegativeAckError) as exc:
                     self._logger.warning("Failed to reconnect; %s", str(exc))
 
     async def _run_background_tasks(self) -> None:
@@ -528,14 +534,19 @@ class Client:
             # Wait for CONNACK
             packet = await self._receive()
             if not isinstance(packet, ConnAckPacket):
-                await self._disconnect(reason_code=DisconnectReasonCode.PROTOCOL_ERROR)
+                with contextlib.suppress(ConnectError):
+                    await self._disconnect(
+                        reason_code=DisconnectReasonCode.PROTOCOL_ERROR
+                    )
                 msg = f"Received packet of unexpected type: {type(packet).__name__}"
                 raise ProtocolError(msg)  # noqa: TRY301
             if packet.reason_code != ConnAckReasonCode.SUCCESS:
                 raise NegativeAckError(packet)  # noqa: TRY301
         except BaseException:
-            self._writer.close()
-            await self._writer.wait_closed()
+            with contextlib.suppress(OSError):
+                self._writer.close()
+                await self._writer.wait_closed()
+            self._buffer_in.clear()
             raise
         if packet.assigned_client_id is not None:
             self._logger.info("Broker set client id: %s", packet.assigned_client_id)
@@ -1077,18 +1088,22 @@ class Client:
             )
         )
 
+    async def _close_writer_and_reset(self) -> None:
+        with contextlib.suppress(OSError):
+            self._writer.close()
+            await self._writer.wait_closed()
+        # Avoid dispatching messages to stale consumers
+        self._getters.clear()
+        # Discard stale data from the old connection
+        self._buffer_in.clear()
+        self._connected = asyncio.Future()
+        self._disconnected.set_result(None)
+
     async def _close(self) -> None:
         async with self._disconnection_lock:
             if not hasattr(self, "_disconnected") or self._disconnected.done():
                 return
-            self._writer.close()
-            await self._writer.wait_closed()
-            # Avoid dispatching messages to stale consumers
-            self._getters.clear()
-            # Discard stale data from the old connection
-            self._buffer_in.clear()
-            self._connected = asyncio.Future()
-            self._disconnected.set_result(None)
+            await self._close_writer_and_reset()
 
     async def _disconnect_and_close(
         self,
@@ -1112,11 +1127,4 @@ class Client:
                 )
             except ConnectError:
                 self._logger.warning("Failed to send DISCONNECT")
-            self._writer.close()
-            await self._writer.wait_closed()
-            # Avoid dispatching messages to stale consumers
-            self._getters.clear()
-            # Discard stale data from the old connection
-            self._buffer_in.clear()
-            self._connected = asyncio.Future()
-            self._disconnected.set_result(None)
+            await self._close_writer_and_reset()
