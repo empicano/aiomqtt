@@ -136,6 +136,34 @@ async def test_aexit_consecutive_calls() -> None:
         await client.__aexit__(None, None, None)
 
 
+async def test_aexit_cleans_up_when_background_task_failed() -> None:
+    """Close the transport and allow reentry after a background failure."""
+    client = aiomqtt.Client(hostname="unused")
+    failed = asyncio.Event()
+
+    async def fail_background() -> None:
+        failed.set()
+        msg = "background task failed"
+        raise OSError(msg)
+
+    with (
+        unittest.mock.patch.object(client, "_connect") as connect,
+        unittest.mock.patch.object(client, "_disconnect_and_close") as close,
+        unittest.mock.patch.object(
+            client, "_run_background_tasks", side_effect=fail_background
+        ),
+    ):
+        with pytest.raises(OSError, match="background task failed"):
+            async with client:
+                await failed.wait()
+        close.assert_awaited_once()
+
+        # The next context should acquire the lock and create fresh workers.
+        async with client:
+            pass
+        assert connect.await_count == 2
+
+
 @pytest.mark.network
 async def test_aexit_last_will() -> None:
     """Test that exiting with exception triggers disconnection with LWT."""
