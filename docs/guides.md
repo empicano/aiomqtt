@@ -203,7 +203,6 @@ async def main() -> None:
     async with aiomqtt.Client(hostname="test.mosquitto.org") as client:
         await client.subscribe(
             aiomqtt.TopicFilter("ducks/#", max_qos=aiomqtt.QoS.AT_LEAST_ONCE)
-            aiomqtt.TopicFilter("+/xyz", max_qos=aiomqtt.QoS.AT_MOST_ONCE),
         )
         async for message in client.messages():
             print(message.payload)
@@ -228,9 +227,7 @@ import aiomqtt
 
 async def main() -> None:
     async with aiomqtt.Client(hostname="test.mosquitto.org") as client:
-        await client.subscribe(
-            aiomqtt.TopicFilter("ducks/#"), aiomqtt.TopicFilter("+/xyz")
-        )
+        await client.subscribe(aiomqtt.TopicFilter("ducks/#"))
         async for message in client.messages():
             if isinstance(message, aiomqtt.PubRelPacket):
                 # TODO: Retrieve the PUBLISH packet based on the packet ID
@@ -301,8 +298,10 @@ async def consume(client: aiomqtt.Client) -> None:
 
 
 async def main() -> None:
-    async with aiomqtt.Client("test.mosquitto.org", receive_max=16) as client:
-        await client.subscribe(aiomqtt.TopicFilter("ducks/#", max_qos=aiomqtt.QoS.AT_MOST_ONCE))
+    async with aiomqtt.Client(hostname="test.mosquitto.org") as client:
+        await client.subscribe(
+            aiomqtt.TopicFilter("ducks/#", max_qos=aiomqtt.QoS.AT_MOST_ONCE)
+        )
         async with asyncio.TaskGroup() as tg:
             for _ in range(4):  # The number of consumer tasks
                 tg.create_task(consume(client))
@@ -340,7 +339,9 @@ async def consume(client: aiomqtt.Client) -> None:
 
 async def main() -> None:
     async with aiomqtt.Client(hostname="test.mosquitto.org") as client:
-        await client.subscribe(aiomqtt.TopicFilter("ducks/#", max_qos=aiomqtt.QoS.AT_MOST_ONCE))
+        await client.subscribe(
+            aiomqtt.TopicFilter("ducks/#", max_qos=aiomqtt.QoS.AT_MOST_ONCE)
+        )
         async with asyncio.TaskGroup() as tg:
             tg.create_task(consume(client))
             tg.create_task(asyncio.sleep(5))  # Some other task
@@ -365,7 +366,9 @@ async def consume(client: aiomqtt.Client) -> None:
 
 async def main() -> None:
     async with aiomqtt.Client(hostname="test.mosquitto.org") as client:
-        await client.subscribe(aiomqtt.TopicFilter("ducks/#", max_qos=aiomqtt.QoS.AT_MOST_ONCE))
+        await client.subscribe(
+            aiomqtt.TopicFilter("ducks/#", max_qos=aiomqtt.QoS.AT_MOST_ONCE)
+        )
         task = asyncio.create_task(consume(client))
         # Do something else for a while
         await asyncio.sleep(5)
@@ -396,7 +399,9 @@ async def consume(client: aiomqtt.Client) -> None:
 
 async def main() -> None:
     async with aiomqtt.Client(hostname="test.mosquitto.org") as client:
-        await client.subscribe(aiomqtt.TopicFilter("ducks/#", max_qos=aiomqtt.QoS.AT_MOST_ONCE))
+        await client.subscribe(
+            aiomqtt.TopicFilter("ducks/#", max_qos=aiomqtt.QoS.AT_MOST_ONCE)
+        )
         try:
             # Cancel the consumer task after 5 seconds
             async with asyncio.timeout(5):
@@ -464,9 +469,12 @@ import aiomqtt
 
 async def main() -> None:
     async with aiomqtt.Client(
-        hostname="test.mosquitto.org", will=aiomqtt.Will("ducks/louie/status", payload=b"zzzz")
+        hostname="test.mosquitto.org",
+        will=aiomqtt.Will("ducks/louie/status", payload=b"zzzz"),
     ) as client:
-        await client.subscribe(aiomqtt.TopicFilter("ducks/#", max_qos=aiomqtt.QoS.AT_MOST_ONCE))
+        await client.subscribe(
+            aiomqtt.TopicFilter("ducks/#", max_qos=aiomqtt.QoS.AT_MOST_ONCE)
+        )
         async for message in client.messages():
             print(message.payload)
 
@@ -502,7 +510,9 @@ async def consume(client: aiomqtt.Client) -> None:
 async def lifespan(app: fastapi.FastAPI) -> collections.abc.AsyncIterator[None]:
     async with aiomqtt.Client(hostname="test.mosquitto.org") as client:
         app.state.mqtt = client
-        await client.subscribe(aiomqtt.TopicFilter("ducks/#", max_qos=aiomqtt.QoS.AT_MOST_ONCE))
+        await client.subscribe(
+            aiomqtt.TopicFilter("ducks/#", max_qos=aiomqtt.QoS.AT_MOST_ONCE)
+        )
         task = asyncio.create_task(consume(client))
         yield
         # Cancel the task

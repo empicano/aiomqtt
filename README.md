@@ -30,11 +30,13 @@ async with aiomqtt.Client(hostname="test.mosquitto.org") as client:
 
 - No callbacks! 👍
 - Pure asyncio
-- Complete MQTTv5 support (backpressure, user properties, ...)
+- Complete MQTTv5 support (user properties, message expiry, ...)
 - Built-in reconnection
-- Fine-grained control over acknowledgments
+- Built-in backpressure
+- Full control over acknowledgments
+- Concurrent message processing from a single queue
 - Fully type-hinted
-- Fast protocol handling in Rust (via [mqtt5](https://github.com/empicano/mqtt5))
+- Fast protocol handling in Rust via [mqtt5](https://github.com/empicano/mqtt5)
 
 ## Installation
 
@@ -54,7 +56,7 @@ The [RealPython walkthrough](https://realpython.com/async-io-python/) is a nice 
 
 ## Contributing
 
-We're happy about contributions! See [CONTRIBUTING.md](https://github.com/empicano/aiomqtt/blob/main/CONTRIBUTING.md) to get started.
+We're happy about bug reports, ideas, and feedback! PRs are limited to collaborators; See also: [CONTRIBUTING.md](https://github.com/empicano/aiomqtt/blob/main/CONTRIBUTING.md)
 
 ## Versioning
 
